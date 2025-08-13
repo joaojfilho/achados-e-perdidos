@@ -1,0 +1,522 @@
+# Sistema de Achados e Perdidos com Node.js e React
+
+Vou criar um plano para desenvolver um sistema de achados e perdidos responsivo (que funcione bem em celulares e desktops) usando Node.js para o backend e React para o frontend.
+
+## Estrutura do Projeto
+
+```
+achados-e-perdidos/
+├── backend/          # Pasta do servidor Node.js
+│   ├── models/      # Modelos do MongoDB
+│   ├── routes/      # Rotas da API
+│   ├── config/      # Configurações (banco de dados, autenticação)
+│   └── server.js    # Arquivo principal do servidor
+└── frontend/        # Pasta da aplicação React
+    ├── public/      # Arquivos estáticos
+    ├── src/         # Código fonte
+    │   ├── components/  # Componentes React
+    │   ├── pages/       # Páginas da aplicação
+    │   ├── services/    # Serviços (API calls)
+    │   ├── context/     # Contexto de autenticação
+    │   └── App.js       # Componente principal
+    └── package.json
+```
+
+## Tecnologias Principais
+
+- **Backend**: Node.js + Express
+- **Banco de dados**: MongoDB (Mongoose)
+- **Frontend**: React (com hooks)
+- **Estilização**: CSS Modules ou Styled Components (para responsividade)
+- **Autenticação**: JWT (JSON Web Tokens)
+- **Upload de imagens**: Multer (para Node.js)
+
+## Implementação Passo a Passo
+
+### 1. Configurar o Backend (Node.js/Express)
+
+```javascript
+// backend/server.js
+const express = require('express');
+const mongoose = require('mongoose');
+const cors = require('cors');
+const authRoutes = require('./routes/auth');
+const itemRoutes = require('./routes/items');
+const userRoutes = require('./routes/users');
+
+const app = express();
+
+// Middleware
+app.use(cors());
+app.use(express.json());
+
+// Conexão com MongoDB
+mongoose.connect('mongodb://localhost:27017/achados-perdidos', {
+  useNewUrlParser: true,
+  useUnifiedTopology: true
+});
+
+// Rotas
+app.use('/api/auth', authRoutes);
+app.use('/api/items', itemRoutes);
+app.use('/api/users', userRoutes);
+
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, () => console.log(`Servidor rodando na porta ${PORT}`));
+```
+
+### 2. Modelos do MongoDB
+
+```javascript
+// backend/models/User.js
+const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
+
+const UserSchema = new mongoose.Schema({
+  name: { type: String, required: true },
+  email: { type: String, required: true, unique: true },
+  password: { type: String, required: true },
+  cpf: { type: String, required: true, unique: true },
+  phone: { type: String, required: true },
+  createdAt: { type: Date, default: Date.now }
+});
+
+// Hash da senha antes de salvar
+UserSchema.pre('save', async function(next) {
+  if (!this.isModified('password')) return next();
+  this.password = await bcrypt.hash(this.password, 10);
+  next();
+});
+
+module.exports = mongoose.model('User', UserSchema);
+```
+
+```javascript
+// backend/models/Item.js
+const mongoose = require('mongoose');
+
+const ItemSchema = new mongoose.Schema({
+  title: { type: String, required: true },
+  description: { type: String, required: true },
+  category: { 
+    type: String, 
+    required: true,
+    enum: ['Documentos', 'Eletrônicos', 'Chaves', 'Roupas', 'Acessórios', 'Outros']
+  },
+  location: {
+    type: String,
+    required: true,
+    enum: ['Bloco A', 'Bloco B', 'Biblioteca', 'Cantina', 'Auditório', 'Estacionamento', 'Outro']
+  },
+  dateFound: { type: Date, required: true, default: Date.now },
+  image: { type: String },
+  foundBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  claimedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  status: { type: String, enum: ['lost', 'claimed', 'returned'], default: 'lost' },
+  contactEmail: { type: String },
+  contactPhone: { type: String }
+});
+
+module.exports = mongoose.model('Item', ItemSchema);
+```
+
+### 3. Rotas da API
+
+```javascript
+// backend/routes/items.js
+const express = require('express');
+const router = express.Router();
+const auth = require('../middleware/auth');
+const Item = require('../models/Item');
+
+// Listar todos os itens perdidos
+router.get('/', async (req, res) => {
+  try {
+    const items = await Item.find({ status: 'lost' }).populate('foundBy', 'name');
+    res.json(items);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Criar novo item perdido (requer autenticação)
+router.post('/', auth, async (req, res) => {
+  const item = new Item({
+    ...req.body,
+    foundBy: req.user.id
+  });
+
+  try {
+    const newItem = await item.save();
+    res.status(201).json(newItem);
+  } catch (err) {
+    res.status(400).json({ message: err.message });
+  }
+});
+
+// Marcar item como encontrado (requer autenticação)
+router.patch('/:id/claim', auth, async (req, res) => {
+  try {
+    const item = await Item.findById(req.params.id);
+    if (!item) return res.status(404).json({ message: 'Item não encontrado' });
+
+    item.claimedBy = req.user.id;
+    item.status = 'claimed';
+    await item.save();
+
+    res.json(item);
+  } catch (err) {
+    res.status(400).json({ message: err.message });
+  }
+});
+
+module.exports = router;
+```
+
+### 4. Frontend React
+
+#### Componente Principal
+
+```jsx
+// frontend/src/App.js
+import React from 'react';
+import { BrowserRouter as Router, Route, Switch } from 'react-router-dom';
+import HomePage from './pages/HomePage';
+import LoginPage from './pages/LoginPage';
+import RegisterPage from './pages/RegisterPage';
+import AddItemPage from './pages/AddItemPage';
+import ClaimItemPage from './pages/ClaimItemPage';
+import Navbar from './components/Navbar';
+import { AuthProvider } from './context/AuthContext';
+import PrivateRoute from './components/PrivateRoute';
+
+function App() {
+  return (
+    <Router>
+      <AuthProvider>
+        <div className="app">
+          <Navbar />
+          <div className="container">
+            <Switch>
+              <Route exact path="/" component={HomePage} />
+              <Route path="/login" component={LoginPage} />
+              <Route path="/register" component={RegisterPage} />
+              <PrivateRoute path="/add-item" component={AddItemPage} />
+              <PrivateRoute path="/claim/:id" component={ClaimItemPage} />
+            </Switch>
+          </div>
+        </div>
+      </AuthProvider>
+    </Router>
+  );
+}
+
+export default App;
+```
+
+#### Página Inicial (Lista de Itens)
+
+```jsx
+// frontend/src/pages/HomePage.js
+import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
+import api from '../services/api';
+import ItemCard from '../components/ItemCard';
+import './HomePage.css';
+
+function HomePage() {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState('all');
+
+  useEffect(() => {
+    const fetchItems = async () => {
+      try {
+        const response = await api.get('/items');
+        setItems(response.data);
+        setLoading(false);
+      } catch (err) {
+        console.error('Error fetching items:', err);
+        setLoading(false);
+      }
+    };
+
+    fetchItems();
+  }, []);
+
+  const filteredItems = filter === 'all' 
+    ? items 
+    : items.filter(item => item.category === filter);
+
+  if (loading) return <div className="loading">Carregando...</div>;
+
+  return (
+    <div className="home-page">
+      <div className="filters">
+        <select onChange={(e) => setFilter(e.target.value)}>
+          <option value="all">Todas categorias</option>
+          <option value="Documentos">Documentos</option>
+          <option value="Eletrônicos">Eletrônicos</option>
+          <option value="Chaves">Chaves</option>
+          <option value="Roupas">Roupas</option>
+          <option value="Acessórios">Acessórios</option>
+          <option value="Outros">Outros</option>
+        </select>
+      </div>
+
+      <div className="items-grid">
+        {filteredItems.length > 0 ? (
+          filteredItems.map(item => (
+            <ItemCard key={item._id} item={item} />
+          ))
+        ) : (
+          <p>Nenhum item encontrado.</p>
+        )}
+      </div>
+
+      <Link to="/add-item" className="add-item-button">
+        Reportar Item Perdido
+      </Link>
+    </div>
+  );
+}
+
+export default HomePage;
+```
+
+#### Formulário para Adicionar Item Perdido
+
+```jsx
+// frontend/src/pages/AddItemPage.js
+import React, { useState } from 'react';
+import { useHistory } from 'react-router-dom';
+import api from '../services/api';
+import './AddItemPage.css';
+
+function AddItemPage() {
+  const history = useHistory();
+  const [formData, setFormData] = useState({
+    title: '',
+    description: '',
+    category: 'Documentos',
+    location: 'Bloco A',
+    dateFound: new Date().toISOString().split('T')[0],
+    image: null,
+    contactEmail: '',
+    contactPhone: ''
+  });
+
+  const handleChange = (e) => {
+    const { name, value } = e.target;
+    setFormData(prev => ({ ...prev, [name]: value }));
+  };
+
+  const handleImageChange = (e) => {
+    setFormData(prev => ({ ...prev, image: e.target.files[0] }));
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    
+    const data = new FormData();
+    for (const key in formData) {
+      if (formData[key] !== null) {
+        data.append(key, formData[key]);
+      }
+    }
+
+    try {
+      await api.post('/items', data, {
+        headers: {
+          'Content-Type': 'multipart/form-data'
+        }
+      });
+      history.push('/');
+    } catch (err) {
+      console.error('Error adding item:', err);
+    }
+  };
+
+  return (
+    <div className="add-item-page">
+      <h2>Reportar Item Perdido</h2>
+      <form onSubmit={handleSubmit}>
+        <div className="form-group">
+          <label>Título*</label>
+          <input 
+            type="text" 
+            name="title" 
+            value={formData.title} 
+            onChange={handleChange} 
+            required 
+          />
+        </div>
+
+        <div className="form-group">
+          <label>Descrição*</label>
+          <textarea 
+            name="description" 
+            value={formData.description} 
+            onChange={handleChange} 
+            required 
+          />
+        </div>
+
+        <div className="form-group">
+          <label>Categoria*</label>
+          <select name="category" value={formData.category} onChange={handleChange}>
+            <option value="Documentos">Documentos</option>
+            <option value="Eletrônicos">Eletrônicos</option>
+            <option value="Chaves">Chaves</option>
+            <option value="Roupas">Roupas</option>
+            <option value="Acessórios">Acessórios</option>
+            <option value="Outros">Outros</option>
+          </select>
+        </div>
+
+        <div className="form-group">
+          <label>Local Aproximado*</label>
+          <select name="location" value={formData.location} onChange={handleChange}>
+            <option value="Bloco A">Bloco A</option>
+            <option value="Bloco B">Bloco B</option>
+            <option value="Biblioteca">Biblioteca</option>
+            <option value="Cantina">Cantina</option>
+            <option value="Auditório">Auditório</option>
+            <option value="Estacionamento">Estacionamento</option>
+            <option value="Outro">Outro</option>
+          </select>
+        </div>
+
+        <div className="form-group">
+          <label>Data*</label>
+          <input 
+            type="date" 
+            name="dateFound" 
+            value={formData.dateFound} 
+            onChange={handleChange} 
+            required 
+          />
+        </div>
+
+        <div className="form-group">
+          <label>Foto (opcional)</label>
+          <input 
+            type="file" 
+            accept="image/*" 
+            onChange={handleImageChange} 
+          />
+        </div>
+
+        <div className="form-group">
+          <label>E-mail para contato*</label>
+          <input 
+            type="email" 
+            name="contactEmail" 
+            value={formData.contactEmail} 
+            onChange={handleChange} 
+            required 
+          />
+        </div>
+
+        <div className="form-group">
+          <label>Telefone/WhatsApp*</label>
+          <input 
+            type="tel" 
+            name="contactPhone" 
+            value={formData.contactPhone} 
+            onChange={handleChange} 
+            required 
+          />
+        </div>
+
+        <button type="submit" className="submit-button">Enviar</button>
+      </form>
+    </div>
+  );
+}
+
+export default AddItemPage;
+```
+
+## Melhorias e Sugestões
+
+1. **Notificações por E-mail**: Implementar notificações quando um item for marcado como encontrado.
+
+2. **Mapa de Localização**: Adicionar um mapa para marcar o local exato onde o item foi perdido/encontrado.
+
+3. **Validação de CPF**: Adicionar validação no frontend e backend para o CPF.
+
+4. **Recuperação de Senha**: Implementar fluxo de recuperação de senha.
+
+5. **Filtros Avançados**: Permitir filtrar por data, local e categoria simultaneamente.
+
+6. **Paginação**: Implementar paginação para listas muito grandes.
+
+7. **Moderação**: Sistema de moderação para itens reportados inapropriados.
+
+8. **Avaliação**: Sistema de avaliação para usuários que devolvem itens.
+
+## Responsividade (CSS)
+
+```css
+/* frontend/src/pages/HomePage.css */
+.home-page {
+  padding: 1rem;
+}
+
+.filters {
+  margin-bottom: 1rem;
+}
+
+.filters select {
+  padding: 0.5rem;
+  width: 100%;
+  max-width: 300px;
+}
+
+.items-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 1rem;
+}
+
+.add-item-button {
+  display: block;
+  margin: 2rem auto;
+  padding: 1rem 2rem;
+  background-color: #4CAF50;
+  color: white;
+  text-align: center;
+  text-decoration: none;
+  border-radius: 5px;
+}
+
+@media (max-width: 768px) {
+  .items-grid {
+    grid-template-columns: 1fr;
+  }
+  
+  .filters select {
+    width: 100%;
+    max-width: none;
+  }
+}
+```
+
+## Como Executar o Projeto
+
+1. **Backend**:
+   ```bash
+   cd backend
+   npm install express mongoose bcryptjs jsonwebtoken cors multer
+   node server.js
+   ```
+
+2. **Frontend**:
+   ```bash
+   cd frontend
+   npm install axios react-router-dom react-hook-form
+   npm start
+   ```
+
+Este projeto fornece uma base sólida para um sistema de achados e perdidos completo, com autenticação, cadastro de itens e funcionalidade para marcar itens como encontrados. O design é responsivo e funcionará bem tanto em dispositivos móveis quanto em desktops.
